@@ -1,0 +1,17 @@
+.DS_Store
+*.xcodeproj
+*.xcworkspace
+DerivedData/
+build/
+*.ipa
+*.dSYM
+RIFE.mlpackage/
+RIFE.mlmodelc/
+*.mlmodel
+*.mlmodelc
+xcuserdata/
+.idea/
+*.swp
+Payload/
+*.zip
+!RIFEPlayer.zip

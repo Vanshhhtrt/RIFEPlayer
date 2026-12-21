@@ -1,0 +1,132 @@
+name: Build RIFEPlayer IPA
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 16.4
+        run: |
+          if [ -d /Applications/Xcode_16.4.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+          elif [ -d /Applications/Xcode_16.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.app/Contents/Developer
+          fi
+          xcodebuild -version
+          ls /Applications | grep -i xcode || true
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Download RIFE.mlpackage
+        run: |
+          set -euo pipefail
+          mkdir -p RIFEPlayer/Models
+          echo "Attempting Hugging Face download: singletonstudio/RIFE-CoreML"
+          pip3 install -q "huggingface_hub" || pip3 install -q --user "huggingface_hub"
+          python3 - <<'PY'
+          import os, shutil, sys
+          try:
+              from huggingface_hub import snapshot_download, hf_hub_download
+          except ImportError:
+              print("huggingface_hub not available")
+              open("RIFEPlayer/Models/PLACE_MODEL_HERE.txt", "w").write(
+                  "Place RIFE.mlpackage here or in app Documents on device.\n"
+              )
+              sys.exit(0)
+
+          dest_root = "RIFEPlayer/Models"
+          os.makedirs(dest_root, exist_ok=True)
+
+          def copy_mlpackage(src_dir: str) -> bool:
+              for root, dirs, _files in os.walk(src_dir):
+                  for d in dirs:
+                      if d.endswith(".mlpackage"):
+                          src = os.path.join(root, d)
+                          dst = os.path.join(dest_root, "RIFE.mlpackage")
+                          if os.path.exists(dst):
+                              shutil.rmtree(dst)
+                          shutil.copytree(src, dst)
+                          print("Copied", src, "->", dst)
+                          return True
+              return False
+
+          try:
+              path = snapshot_download(
+                  repo_id="singletonstudio/RIFE-CoreML",
+                  allow_patterns=["RIFE.mlpackage/**", "*.mlpackage/**", "RIFE.mlpackage"],
+              )
+              print("snapshot:", path)
+              if copy_mlpackage(path):
+                  sys.exit(0)
+              print("RIFE.mlpackage not found in snapshot layout")
+          except Exception as e:
+              print("HF snapshot failed:", e)
+
+          open(os.path.join(dest_root, "PLACE_MODEL_HERE.txt"), "w").write(
+              "Place RIFE.mlpackage here or in app Documents on device.\n"
+          )
+          print("Continuing without model; runtime Documents fallback applies.")
+          sys.exit(0)
+          PY
+          ls -la RIFEPlayer/Models || true
+
+      - name: Compile Core ML model (if package present)
+        run: |
+          if [ -d RIFEPlayer/Models/RIFE.mlpackage ]; then
+            xcrun coremlcompiler compile RIFEPlayer/Models/RIFE.mlpackage RIFEPlayer/Models/ || true
+            ls -la RIFEPlayer/Models/
+          else
+            echo "No mlpackage present — app will look in Documents at runtime"
+          fi
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project RIFEPlayer.xcodeproj \
+            -scheme RIFEPlayer \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+          APP_PATH=$(find build/DerivedData -name "RIFEPlayer.app" -type d | head -1)
+          echo "APP_PATH=$APP_PATH"
+          test -n "$APP_PATH"
+          test -d "$APP_PATH"
+
+          rm -rf Payload
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+
+          if [ -d RIFEPlayer/Models/RIFE.mlmodelc ]; then
+            cp -R RIFEPlayer/Models/RIFE.mlmodelc Payload/RIFEPlayer.app/
+          fi
+          if [ -d RIFEPlayer/Models/RIFE.mlpackage ]; then
+            cp -R RIFEPlayer/Models/RIFE.mlpackage Payload/RIFEPlayer.app/
+          fi
+
+          rm -f RIFEPlayer.ipa
+          zip -r RIFEPlayer.ipa Payload
+          ls -lh RIFEPlayer.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: RIFEPlayer-ipa
+          path: RIFEPlayer.ipa
+          if-no-files-found: error
